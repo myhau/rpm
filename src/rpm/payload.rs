@@ -639,7 +639,11 @@ impl<W: Write> Writer<W> {
             && let Some(pad) = pad(self.header_size + self.file_size as usize)
         {
             self.inner.write_all(&pad)?;
-            self.inner.flush()?;
+            // Note: We intentionally do NOT flush here. Flushing after every file
+            // is extremely expensive for compression streams (zstd, gzip, xz, etc.)
+            // because it forces the compressor to emit all buffered data and create
+            // sync points, preventing cross-file compression optimization.
+            // The final flush happens when the compressor's finish() is called.
         }
 
         Ok(())

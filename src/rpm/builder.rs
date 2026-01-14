@@ -850,7 +850,9 @@ impl PackageBuilder {
                         ChecksummingWriter::new(&mut archive, &[HashKind::Sha256]);
                     io::copy(&mut entry.source.try_into_bufread()?, &mut hash_writer)?;
                     let (hash_output, _) = hash_writer.into_digests();
-                    archive.flush()?;
+                    // Note: We intentionally do NOT flush here. Flushing after every file
+                    // is extremely expensive for compression streams because it forces
+                    // sync points and prevents cross-file compression optimization.
                     hash_output
                 }
             };
@@ -1250,23 +1252,25 @@ impl PackageBuilder {
         let (hash_values, raw_archive_size) = archive.into_digests();
         let payload = compressor.finish_compression()?;
 
-        // digest of the post-compression archive (payload)
-        let payload_sha256 = {
-            let mut hasher = sha2::Sha256::default();
-            hasher.update(payload.as_slice());
-            hex::encode(hasher.finalize())
-        };
+        // Compute all three payload digests in a single pass for efficiency.
+        // Previously this read the entire payload 3 separate times.
+        let (payload_sha256, payload_sha512, payload_sha3_256) = {
+            let mut sha256_hasher = sha2::Sha256::default();
+            let mut sha512_hasher = sha2::Sha512::default();
+            let mut sha3_256_hasher = sha3::Sha3_256::default();
 
-        let payload_sha512 = {
-            let mut hasher = sha2::Sha512::default();
-            hasher.update(payload.as_slice());
-            hex::encode(hasher.finalize())
-        };
+            // Process in chunks to keep data in CPU cache while updating all hashers
+            for chunk in payload.chunks(64 * 1024) {
+                sha256_hasher.update(chunk);
+                sha512_hasher.update(chunk);
+                sha3_256_hasher.update(chunk);
+            }
 
-        let payload_sha3_256 = {
-            let mut hasher = sha3::Sha3_256::default();
-            hasher.update(payload.as_slice());
-            hex::encode(hasher.finalize())
+            (
+                hex::encode(sha256_hasher.finalize()),
+                hex::encode(sha512_hasher.finalize()),
+                hex::encode(sha3_256_hasher.finalize()),
+            )
         };
 
         if let Some(raw_archive_sha256) = hash_values.get(&HashKind::Sha256) {
