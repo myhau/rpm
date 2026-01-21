@@ -456,3 +456,64 @@ fn test_no_rpm_files() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+/// Test that both V4 and V6 package formats can be built and verified.
+/// This ensures parity testing between the two formats regardless of which is default.
+/// See: https://github.com/rpm-rs/rpm/issues/281
+#[test]
+#[cfg(feature = "gzip-compression")]
+fn test_v4_and_v6_build_parity() -> Result<(), Box<dyn std::error::Error>> {
+    // Test building with both V4 and V6 configurations
+    for (format_name, config) in [
+        ("V4", BuildConfig::v4().compression(CompressionType::Gzip)),
+        ("V6", BuildConfig::v6().compression(CompressionType::Gzip)),
+    ] {
+        let pkg = PackageBuilder::new(
+            "test-parity",
+            "1.0.0",
+            "MIT",
+            "x86_64",
+            &format!("Test package built with {} format", format_name),
+        )
+        .using_config(config)
+        .with_file("Cargo.toml", FileOptions::new("/etc/test/config.toml"))?
+        .requires(Dependency::any("bash"))
+        .build()?;
+
+        // Verify the package can be written and read back
+        let mut buff = std::io::Cursor::new(Vec::<u8>::new());
+        pkg.write(&mut buff)?;
+
+        buff.set_position(0);
+        let parsed_pkg = Package::parse(&mut buff)?;
+
+        // Verify basic metadata
+        assert_eq!(
+            parsed_pkg.metadata.get_name()?,
+            "test-parity",
+            "{} package name mismatch",
+            format_name
+        );
+        assert_eq!(
+            parsed_pkg.metadata.get_version()?,
+            "1.0.0",
+            "{} package version mismatch",
+            format_name
+        );
+
+        // Verify digests
+        parsed_pkg.verify_digests()?;
+
+        // Verify file entries exist
+        let files = parsed_pkg.metadata.get_file_entries()?;
+        assert_eq!(files.len(), 1, "{} should have 1 file", format_name);
+        assert_eq!(
+            files[0].path.to_str().unwrap(),
+            "/etc/test/config.toml",
+            "{} file path mismatch",
+            format_name
+        );
+    }
+
+    Ok(())
+}
